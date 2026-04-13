@@ -27,4 +27,17 @@ const upload = multer({
   limits: { fileSize: 15 * 1024 * 1024 },
 });
 
-module.exports = { upload, UPLOAD_ROOT, ensureUploadDir };
+/** Photo de profil : images uniquement, 2 Mo max. */
+const uploadAvatar = multer({
+  storage,
+  limits: { fileSize: 2 * 1024 * 1024 },
+  fileFilter(_req, file, cb) {
+    if (!file.mimetype || !/^image\/(jpeg|pjpeg|png|gif|webp)$/i.test(file.mimetype)) {
+      cb(new Error('Format accepté : JPEG, PNG, GIF, WebP.'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+module.exports = { upload, uploadAvatar, UPLOAD_ROOT, ensureUploadDir };

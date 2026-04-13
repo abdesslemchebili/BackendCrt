@@ -8,6 +8,7 @@ function idGetter(schema) {
     transform(_doc, ret) {
       delete ret._id;
       delete ret.passwordHash;
+      delete ret.pushExpoTokens;
       return ret;
     },
   });

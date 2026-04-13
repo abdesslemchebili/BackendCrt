@@ -2,7 +2,17 @@ const { HttpError } = require('../utils/httpError');
 
 // eslint-disable-next-line no-unused-vars
 function errorHandler(err, req, res, next) {
-  const status = err instanceof HttpError ? err.status : err.name === 'ValidationError' ? 400 : 500;
+  let status =
+    err instanceof HttpError
+      ? err.status
+      : err.name === 'ValidationError'
+        ? 400
+        : err.name === 'MulterError'
+          ? 400
+          : 500;
+  if (err.message && /Format accepté/i.test(err.message)) {
+    status = 400;
+  }
   const message =
     status === 500 && process.env.NODE_ENV === 'production'
       ? 'Erreur interne du serveur.'

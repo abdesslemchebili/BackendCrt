@@ -1,16 +1,40 @@
+const fs = require('fs');
+const path = require('path');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const PDFDocument = require('pdfkit');
 const QRCode = require('qrcode');
 const User = require('../models/User');
+const { UPLOAD_ROOT } = require('../middleware/uploadLocal');
 const { ROLES, getRolePermissions } = require('../constants/roles');
 const { HttpError } = require('../utils/httpError');
 const { asyncHandler } = require('../utils/asyncHandler');
 const { generateRandomPassword } = require('../utils/password');
 const { appendAudit } = require('../services/auditService');
 
+function deleteAvatarFile(storedName) {
+  if (!storedName) return;
+  const safe = path.basename(storedName);
+  const abs = path.join(UPLOAD_ROOT, safe);
+  if (fs.existsSync(abs)) {
+    fs.unlinkSync(abs);
+  }
+}
+
+function mimeForAvatarFile(storedName) {
+  const ext = path.extname(storedName || '').toLowerCase();
+  const map = {
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.png': 'image/png',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+  };
+  return map[ext] || 'application/octet-stream';
+}
+
 const list = asyncHandler(async (req, res) => {
-  const users = await User.find({}).sort({ fullName: 1 }).lean();
+  const users = await User.find({}).sort({ fullName: 1 }).lean({ virtuals: true });
   const mapped = users.map((u) => ({
     ...u,
     id: u._id.toString(),
@@ -186,6 +210,66 @@ const downloadBadgePdf = asyncHandler(async (req, res) => {
   doc.end();
 });
 
+const uploadAvatar = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  if (
+    req.userId !== id &&
+    !req.user.isAdmin &&
+    !getRolePermissions(req.user.role).canManageVolunteerAccounts
+  ) {
+    throw new HttpError(403, 'Accès refusé.');
+  }
+  const file = req.file;
+  if (!file) {
+    throw new HttpError(400, 'Fichier image requis (champ file).');
+  }
+  const user = await User.findById(id);
+  if (!user) throw new HttpError(404, 'Utilisateur introuvable.');
+  deleteAvatarFile(user.avatarStoredName);
+  user.avatarStoredName = file.filename;
+  await user.save();
+  await appendAudit(req.user, {
+    action: 'user.avatar_updated',
+    entityType: 'user',
+    entityId: id,
+    summary: `Photo de profil mise à jour : ${user.fullName}`,
+    meta: {},
+  });
+  res.json(user.toJSON());
+});
+
+const deleteAvatar = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  if (
+    req.userId !== id &&
+    !req.user.isAdmin &&
+    !getRolePermissions(req.user.role).canManageVolunteerAccounts
+  ) {
+    throw new HttpError(403, 'Accès refusé.');
+  }
+  const user = await User.findById(id);
+  if (!user) throw new HttpError(404, 'Utilisateur introuvable.');
+  deleteAvatarFile(user.avatarStoredName);
+  user.avatarStoredName = null;
+  await user.save();
+  res.json(user.toJSON());
+});
+
+const getAvatar = asyncHandler(async (req, res) => {
+  const user = await User.findById(req.params.id);
+  if (!user || !user.avatarStoredName) {
+    throw new HttpError(404, 'Photo introuvable.');
+  }
+  const safe = path.basename(user.avatarStoredName);
+  const abs = path.join(UPLOAD_ROOT, safe);
+  if (!fs.existsSync(abs)) {
+    throw new HttpError(404, 'Fichier introuvable sur le disque.');
+  }
+  res.setHeader('Content-Type', mimeForAvatarFile(user.avatarStoredName));
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  fs.createReadStream(abs).pipe(res);
+});
+
 module.exports = {
   list,
   createVolunteer,
@@ -194,4 +278,7 @@ module.exports = {
   setArchived,
   certificationAlerts,
   downloadBadgePdf,
+  uploadAvatar,
+  deleteAvatar,
+  getAvatar,
 };

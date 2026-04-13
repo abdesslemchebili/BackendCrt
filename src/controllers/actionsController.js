@@ -1,10 +1,18 @@
 const CampaignAction = require('../models/CampaignAction');
 const User = require('../models/User');
 const { getRolePermissions } = require('../constants/roles');
+const { getSectionIdForRole, canSubmitRapportsSectionDirection } = require('../utils/sectionRapportsDirection');
 const { checklistForCampaignType } = require('../constants/fieldChecklists');
 const { HttpError } = require('../utils/httpError');
 const { asyncHandler } = require('../utils/asyncHandler');
 const { appendAudit } = require('../services/auditService');
+const { sendPushToUserIds } = require('../services/pushService');
+const {
+  isCampaignValidatedForRsvp,
+  isRsvpEditableByDate,
+  canViewCampaignRsvpList,
+  canSendManualCampaignNotify,
+} = require('../utils/campaignRsvp');
 
 function syncVolunteerMetrics(doc) {
   const n = (doc.participantVolunteerIds ?? []).length;
@@ -12,16 +20,45 @@ function syncVolunteerMetrics(doc) {
   doc.metrics.volunteerParticipantsCount = n;
 }
 
+/** Invitation push RSVP une seule fois quand la fenêtre « validée pour RSVP » s’ouvre. */
+async function trySendRsvpInvitePush(campaignId) {
+  const doc = await CampaignAction.findById(campaignId);
+  if (!doc || !isCampaignValidatedForRsvp(doc)) return;
+  if (doc.rsvpInviteSentAt) return;
+
+  const setRes = await CampaignAction.updateOne(
+    { _id: campaignId, rsvpInviteSentAt: null },
+    { $set: { rsvpInviteSentAt: new Date() } },
+  );
+  if (setRes.modifiedCount === 0) return;
+
+  const actionId = doc._id.toString();
+  const ids = [
+    ...new Set([...(doc.participantVolunteerIds ?? []), doc.owner?.responsibleUserId].filter(Boolean)),
+  ];
+  await sendPushToUserIds(ids, {
+    title: 'Campagne — confirmez votre participation',
+    body: `« ${doc.title} » : indiquez si vous participez ou non avant la date.`,
+    data: { type: 'campaign_rsvp', actionId },
+  });
+}
+
+function buildCampaignListQuery(userId, userRole, isAdmin) {
+  const seeAll = isAdmin || getRolePermissions(userRole).canViewFullActivityTrace;
+  if (seeAll) return {};
+  const sectionId = getSectionIdForRole(userRole);
+  const or = [
+    { 'owner.responsibleUserId': userId },
+    { participantVolunteerIds: userId },
+  ];
+  if (sectionId) {
+    or.push({ 'scope.section': sectionId });
+  }
+  return { $or: or };
+}
+
 const list = asyncHandler(async (req, res) => {
-  const seeAll = req.user.isAdmin || getRolePermissions(req.user.role).canViewFullActivityTrace;
-  const query = seeAll
-    ? {}
-    : {
-        $or: [
-          { 'owner.responsibleUserId': req.userId },
-          { participantVolunteerIds: req.userId },
-        ],
-      };
+  const query = buildCampaignListQuery(req.userId, req.user.role, req.user.isAdmin);
   const actions = await CampaignAction.find(query).sort({ updatedAt: -1 }).lean();
   res.json(
     actions.map((a) => ({
@@ -36,10 +73,13 @@ const getById = asyncHandler(async (req, res) => {
   const doc = await CampaignAction.findById(req.params.id).lean();
   if (!doc) throw new HttpError(404, 'Campagne introuvable.');
   const seeAll = req.user.isAdmin || getRolePermissions(req.user.role).canViewFullActivityTrace;
+  const sectionId = getSectionIdForRole(req.user.role);
+  const sectionMatch = sectionId && doc.scope?.section === sectionId;
   const allowed =
     seeAll ||
     doc.owner?.responsibleUserId === req.userId ||
-    (doc.participantVolunteerIds ?? []).includes(req.userId);
+    (doc.participantVolunteerIds ?? []).includes(req.userId) ||
+    sectionMatch;
   if (!allowed) {
     throw new HttpError(403, 'Accès refusé à cette campagne.');
   }
@@ -81,7 +121,11 @@ const create = asyncHandler(async (req, res) => {
   });
   syncVolunteerMetrics(doc);
   await doc.save();
-  res.status(201).json(doc.toJSON());
+  if (doc.status === 'active') {
+    await trySendRsvpInvitePush(doc._id);
+  }
+  const created = await CampaignAction.findById(doc._id);
+  res.status(201).json(created ? created.toJSON() : doc.toJSON());
 });
 
 const updateStatus = asyncHandler(async (req, res) => {
@@ -126,7 +170,11 @@ const updateStatus = asyncHandler(async (req, res) => {
     summary: `Campagne « ${doc.title} » → ${status}`,
     meta: { status, coSignerUserId: coSignerUserId ?? null },
   });
-  res.json(doc.toJSON());
+  if (status === 'active') {
+    await trySendRsvpInvitePush(doc._id);
+  }
+  const fresh = await CampaignAction.findById(doc._id);
+  res.json(fresh ? fresh.toJSON() : doc.toJSON());
 });
 
 const putChecklist = asyncHandler(async (req, res) => {
@@ -290,6 +338,172 @@ const saveRapportActivite = asyncHandler(async (req, res) => {
   res.json(doc.toJSON());
 });
 
+const saveRapportsSectionDirection = asyncHandler(async (req, res) => {
+  const doc = await CampaignAction.findById(req.params.id);
+  if (!doc) throw new HttpError(404, 'Campagne introuvable.');
+  if (doc.status !== 'completed') {
+    throw new HttpError(400, 'Les rapports section → direction ne sont requis qu’une fois la campagne terminée.');
+  }
+  const section = doc.scope?.section;
+  if (!section) {
+    throw new HttpError(400, 'Section de campagne non renseignée (scope.section).');
+  }
+  const canSubmit =
+    req.user.isAdmin || canSubmitRapportsSectionDirection(req.user.role, section);
+  if (!canSubmit) {
+    throw new HttpError(403, 'Seul le responsable de cette section peut transmettre ces rapports.');
+  }
+  const body = req.body ?? {};
+  const prev = doc.rapportsSectionDirection && typeof doc.rapportsSectionDirection === 'object'
+    ? doc.rapportsSectionDirection
+    : {};
+  const now = new Date().toISOString();
+  const next = { ...prev };
+
+  if (body.morale !== undefined) {
+    const text = String(body.morale?.contenu ?? '').trim();
+    if (!text) {
+      throw new HttpError(400, 'Le rapport moral ne peut pas être vide.');
+    }
+    next.morale = {
+      contenu: text,
+      deliveredAt: now,
+      deliveredByUserId: req.userId,
+    };
+  }
+  if (body.financier !== undefined) {
+    const text = String(body.financier?.contenu ?? '').trim();
+    if (!text) {
+      throw new HttpError(400, 'Le rapport financier ne peut pas être vide.');
+    }
+    next.financier = {
+      contenu: text,
+      deliveredAt: now,
+      deliveredByUserId: req.userId,
+    };
+  }
+  if (body.morale === undefined && body.financier === undefined) {
+    throw new HttpError(400, 'Fournissez morale et/ou financier (objets { contenu }).');
+  }
+
+  doc.rapportsSectionDirection = next;
+  doc.timeline = [...(doc.timeline ?? []), 'Rapports section (moral / financier) transmis à la direction'];
+  await doc.save();
+  res.json(doc.toJSON());
+});
+
+const patchMyRsvp = asyncHandler(async (req, res) => {
+  const status = req.body?.status;
+  if (status !== 'joining' && status !== 'declined') {
+    throw new HttpError(400, 'status doit être « joining » ou « declined ».');
+  }
+  const doc = await CampaignAction.findById(req.params.id);
+  if (!doc) throw new HttpError(404, 'Campagne introuvable.');
+  const participants = doc.participantVolunteerIds ?? [];
+  if (!participants.includes(req.userId)) {
+    throw new HttpError(403, 'Vous n’êtes pas bénévole participant sur cette campagne.');
+  }
+  if (!isCampaignValidatedForRsvp(doc)) {
+    throw new HttpError(400, 'Le RSVP n’est pas ouvert pour cette campagne (statut ou dates).');
+  }
+  if (!isRsvpEditableByDate(doc)) {
+    throw new HttpError(400, 'Le délai de confirmation est dépassé (jour de la campagne ou après).');
+  }
+  doc.participantRsvp = doc.participantRsvp && typeof doc.participantRsvp === 'object' ? { ...doc.participantRsvp } : {};
+  doc.participantRsvp[req.userId] = {
+    status,
+    updatedAt: new Date().toISOString(),
+  };
+  doc.timeline = [...(doc.timeline ?? []), `RSVP ${status} (${req.userId})`];
+  await doc.save();
+  res.json(doc.toJSON());
+});
+
+const getRsvpSummary = asyncHandler(async (req, res) => {
+  const doc = await CampaignAction.findById(req.params.id).lean();
+  if (!doc) throw new HttpError(404, 'Campagne introuvable.');
+
+  const seeAll = req.user.isAdmin || getRolePermissions(req.user.role).canViewFullActivityTrace;
+  const sectionId = getSectionIdForRole(req.user.role);
+  const sectionMatch = sectionId && doc.scope?.section === sectionId;
+  const campaignAccess =
+    seeAll ||
+    doc.owner?.responsibleUserId === req.userId ||
+    (doc.participantVolunteerIds ?? []).includes(req.userId) ||
+    sectionMatch;
+  if (!campaignAccess) {
+    throw new HttpError(403, 'Accès refusé à cette campagne.');
+  }
+
+  const participants = doc.participantVolunteerIds ?? [];
+  const isParticipant = participants.includes(req.userId);
+  const canViewAll =
+    canViewCampaignRsvpList(req.userId, req.user.role, doc) ||
+    getRolePermissions(req.user.role).canModerateAction;
+
+  const idsForRows = canViewAll ? participants : isParticipant ? [req.userId] : [];
+  if (!idsForRows.length) {
+    throw new HttpError(403, 'Accès refusé au récapitulatif RSVP.');
+  }
+
+  const users = await User.find({ _id: { $in: idsForRows } })
+    .select('fullName email')
+    .lean();
+  const byId = Object.fromEntries(users.map((u) => [u._id.toString(), u]));
+
+  const rsvp = doc.participantRsvp && typeof doc.participantRsvp === 'object' ? doc.participantRsvp : {};
+  const rows = idsForRows.map((uid) => {
+    const r = rsvp[uid];
+    const u = byId[uid];
+    return {
+      userId: uid,
+      fullName: u?.fullName ?? uid,
+      email: u?.email ?? '',
+      status: r?.status ?? null,
+      updatedAt: r?.updatedAt ?? null,
+    };
+  });
+
+  res.json({
+    validatedForRsvp: isCampaignValidatedForRsvp(doc),
+    rsvpEditable: isCampaignValidatedForRsvp(doc) && isRsvpEditableByDate(doc),
+    canViewAll,
+    myUserId: req.userId,
+    participants: rows,
+    rsvpInviteSentAt: doc.rsvpInviteSentAt ?? null,
+  });
+});
+
+const manualNotifyParticipants = asyncHandler(async (req, res) => {
+  const message = String(req.body?.message ?? '').trim();
+  if (!message || message.length > 500) {
+    throw new HttpError(400, 'Message requis (500 caractères max).');
+  }
+  const doc = await CampaignAction.findById(req.params.id);
+  if (!doc) throw new HttpError(404, 'Campagne introuvable.');
+  if (!canSendManualCampaignNotify(req.userId, req.user.role, doc)) {
+    throw new HttpError(403, 'Vous ne pouvez pas envoyer de notification sur cette campagne.');
+  }
+  const ids = [...new Set(doc.participantVolunteerIds ?? [])];
+  if (!ids.length) {
+    throw new HttpError(400, 'Aucun bénévole participant à notifier.');
+  }
+  const actionId = doc._id.toString();
+  const { sent, errors } = await sendPushToUserIds(ids, {
+    title: `Campagne : ${doc.title}`,
+    body: message,
+    data: { type: 'campaign_manual', actionId },
+  });
+  await appendAudit(req.user, {
+    action: 'campaign.manual_push',
+    entityType: 'campaign',
+    entityId: actionId,
+    summary: `Notification manuelle aux participants (${sent} envois)`,
+    meta: { messagePreview: message.slice(0, 120), errors },
+  });
+  res.json({ sent, errors, participantCount: ids.length });
+});
+
 module.exports = {
   list,
   getById,
@@ -305,4 +519,8 @@ module.exports = {
   setBeneficiaries,
   setParticipants,
   saveRapportActivite,
+  saveRapportsSectionDirection,
+  patchMyRsvp,
+  getRsvpSummary,
+  manualNotifyParticipants,
 };

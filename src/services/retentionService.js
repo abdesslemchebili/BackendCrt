@@ -25,6 +25,12 @@ async function runCampaignRetention(opts = {}) {
         note: '[Rapport anonymisé — politique de rétention]',
       };
     }
+    if (doc.rapportsSectionDirection && typeof doc.rapportsSectionDirection === 'object') {
+      doc.rapportsSectionDirection = {
+        _anonymized: true,
+        note: '[Rapports section anonymisés — politique de rétention]',
+      };
+    }
     doc.piiAnonymizedAt = new Date();
     doc.timeline = [...(doc.timeline ?? []), 'Archivage / anonymisation (rétention)'];
     await doc.save();

@@ -18,6 +18,10 @@ const campaignActionSchema = new mongoose.Schema(
     },
     beneficiaryFamilyIds: { type: [String], default: [] },
     participantVolunteerIds: { type: [String], default: [] },
+    /** RSVP avant la campagne : { [userId]: { status: 'joining'|'declined', updatedAt } } */
+    participantRsvp: { type: mongoose.Schema.Types.Mixed, default: {} },
+    /** Date d’envoi de l’invitation push RSVP (évite les doublons). */
+    rsvpInviteSentAt: { type: Date, default: null },
     metrics: {
       deliveredFamiliesCount: { type: Number, default: 0 },
       deliveredPacksCount: { type: Number, default: 0 },
@@ -25,6 +29,8 @@ const campaignActionSchema = new mongoose.Schema(
     },
     timeline: { type: [String], default: [] },
     rapportActivite: { type: mongoose.Schema.Types.Mixed, default: undefined },
+    /** Rapports morale & financier (section → présidence / trésorerie), par chef de section. */
+    rapportsSectionDirection: { type: mongoose.Schema.Types.Mixed, default: undefined },
     createdBy: { type: String, default: null },
     attendanceRecords: {
       type: [

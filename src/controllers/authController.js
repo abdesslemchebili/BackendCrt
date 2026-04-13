@@ -56,4 +56,23 @@ const presenceQr = asyncHandler(async (req, res) => {
   res.json({ token, expiresInDays: 90 });
 });
 
-module.exports = { login, me, firstLoginPassword, presenceQr };
+/** Enregistre un jeton Expo Push pour l’utilisateur connecté (remplace le doublon). */
+const registerPushToken = asyncHandler(async (req, res) => {
+  const token = String(req.body?.token ?? '').trim();
+  if (!token) {
+    throw new HttpError(400, 'Jeton push requis.');
+  }
+  const platform = String(req.body?.platform ?? '').slice(0, 32);
+  const user = await User.findById(req.userId).select('+pushExpoTokens');
+  if (!user) {
+    throw new HttpError(404, 'Utilisateur introuvable.');
+  }
+  let list = user.pushExpoTokens || [];
+  list = list.filter((t) => t.token !== token);
+  list.unshift({ token, platform, updatedAt: new Date() });
+  user.pushExpoTokens = list.slice(0, 8);
+  await user.save();
+  res.json({ ok: true });
+});
+
+module.exports = { login, me, firstLoginPassword, presenceQr, registerPushToken };

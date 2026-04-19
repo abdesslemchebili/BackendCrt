@@ -44,7 +44,8 @@ function isRsvpEditableByDate(doc) {
 }
 
 /** Lecture de la liste RSVP : chef d'action, responsable jeunesse, responsable de section, admin. */
-function canViewCampaignRsvpList(userId, userRole, doc) {
+function canViewCampaignRsvpList(userId, userRole, doc, isAdmin) {
+  if (isAdmin) return true;
   if (!doc) return false;
   if (doc.owner?.responsibleUserId === userId) return true;
   if (userRole === ROLES.RESPONSABLE_JEUNESSE) return true;
@@ -54,10 +55,11 @@ function canViewCampaignRsvpList(userId, userRole, doc) {
 }
 
 /**
- * Notification manuelle : chef d'action, resp. jeunesse, resp. section, ou pilotage (canModerateAction).
+ * Notification manuelle : chef d'action, resp. jeunesse, resp. section, pilotage (canModerateAction), ou admin.
  */
-function canSendManualCampaignNotify(userId, userRole, doc) {
-  if (canViewCampaignRsvpList(userId, userRole, doc)) return true;
+function canSendManualCampaignNotify(userId, userRole, doc, isAdmin) {
+  if (isAdmin) return true;
+  if (canViewCampaignRsvpList(userId, userRole, doc, isAdmin)) return true;
   return getRolePermissions(userRole).canModerateAction === true;
 }
 

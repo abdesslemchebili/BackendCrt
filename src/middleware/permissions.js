@@ -1,5 +1,5 @@
-const { getRolePermissions } = require('../constants/roles');
 const { HttpError } = require('../utils/httpError');
+const { hasPermission } = require('../services/effectivePermissions');
 
 function requirePermission(permissionKey) {
   return (req, res, next) => {
@@ -7,11 +7,7 @@ function requirePermission(permissionKey) {
     if (!user) {
       return next(new HttpError(401, 'Authentification requise.'));
     }
-    if (user.isAdmin) {
-      return next();
-    }
-    const p = getRolePermissions(user.role);
-    if (!p[permissionKey]) {
+    if (!hasPermission(user, permissionKey)) {
       return next(new HttpError(403, 'Accès refusé pour ce rôle.'));
     }
     return next();

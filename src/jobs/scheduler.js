@@ -3,6 +3,7 @@ const CampaignAction = require('../models/CampaignAction');
 const Family = require('../models/Family');
 const { sendMail } = require('../services/emailService');
 const { runCampaignRetention } = require('../services/retentionService');
+const { runDailyReminders } = require('../services/reminderService');
 
 async function buildMonthlyReportHtml() {
   const now = new Date();
@@ -75,7 +76,25 @@ function startScheduler() {
     }
   });
 
-  console.log('[scheduler] Cron actifs (rapport mensuel, rétention hebdo).');
+  /** Rappels : to-do bureau, campagnes à venir, file familles — `User.reminderPreferences` + inbox + push Expo. */
+  const remindersCron = process.env.REMINDERS_CRON || '0 9 * * *';
+  const remindersDisabled = process.env.REMINDERS_DISABLED === 'true';
+  if (!remindersDisabled) {
+    cron.schedule(remindersCron, async () => {
+      try {
+        const r = await runDailyReminders();
+        if (r.sent > 0 || r.errors.length) {
+          console.log('[scheduler] Rappels quotidiens:', { sent: r.sent, errors: r.errors.length, scanned: r.usersScanned });
+        }
+      } catch (e) {
+        console.error('[scheduler] Rappels:', e);
+      }
+    });
+  }
+
+  console.log(
+    `[scheduler] Cron actifs (rapport mensuel, rétention hebdo${remindersDisabled ? '' : ', rappels quotidiens'}).`,
+  );
 }
 
 module.exports = { startScheduler, buildMonthlyReportHtml };

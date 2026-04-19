@@ -77,6 +77,8 @@ const campaignActionSchema = new mongoose.Schema(
     },
     /** Rétention / conformité : anonymisation des données nominatives du rapport. */
     piiAnonymizedAt: { type: Date, default: null },
+    /** Points gamification « campagne terminée » déjà attribués aux participants (évite les doubles). */
+    completionGamificationAwardedAt: { type: Date, default: null },
   },
   { timestamps: true },
 );

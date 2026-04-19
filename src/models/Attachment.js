@@ -3,7 +3,8 @@ const { idGetter } = require('./plugins');
 
 const attachmentSchema = new mongoose.Schema(
   {
-    entityType: { type: String, required: true, enum: ['family', 'campaign'], index: true },
+    /** family | campaign | signal_report | internal_resource | volunteer_certificate */
+    entityType: { type: String, required: true, index: true },
     entityId: { type: String, required: true, index: true },
     storedName: { type: String, required: true },
     originalName: { type: String, default: '' },

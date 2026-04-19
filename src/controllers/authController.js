@@ -1,9 +1,21 @@
+const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { HttpError } = require('../utils/httpError');
 const { signToken } = require('../middleware/auth');
 const { asyncHandler } = require('../utils/asyncHandler');
+const { sendPasswordResetEmail } = require('../services/transactionalEmails');
+
+function timingSafeEqualString(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) {
+    return false;
+  }
+  const ba = Buffer.from(a, 'utf8');
+  const bb = Buffer.from(b, 'utf8');
+  if (ba.length !== bb.length) return false;
+  return crypto.timingSafeEqual(ba, bb);
+}
 
 const login = asyncHandler(async (req, res) => {
   const email = String(req.body?.email ?? '')
@@ -57,6 +69,90 @@ const presenceQr = asyncHandler(async (req, res) => {
 });
 
 /** Enregistre un jeton Expo Push pour l’utilisateur connecté (remplace le doublon). */
+/** Enregistre la signature du règlement interne pour le compte connecté (idempotent si déjà signé). */
+const signInternalRegulation = asyncHandler(async (req, res) => {
+  const user = await User.findById(req.userId);
+  if (!user) {
+    throw new HttpError(404, 'Utilisateur introuvable.');
+  }
+  if (!user.internalRegulationSignedAt) {
+    user.internalRegulationSignedAt = new Date();
+    await user.save();
+  }
+  res.json({ user: user.toJSON() });
+});
+
+/**
+ * Mot de passe oublié : envoie un e-mail avec jeton (réponse identique si l’e-mail est inconnu).
+ * POST { email }
+ */
+const forgotPassword = asyncHandler(async (req, res) => {
+  const email = String(req.body?.email ?? '')
+    .trim()
+    .toLowerCase();
+  const generic = {
+    ok: true,
+    message: 'Si un compte correspond à cette adresse, un e-mail de réinitialisation a été envoyé.',
+  };
+  if (!email) {
+    return res.json(generic);
+  }
+  const user = await User.findOne({ email });
+  if (!user || user.archived) {
+    return res.json(generic);
+  }
+  const token = crypto.randomBytes(32).toString('hex');
+  user.passwordResetToken = token;
+  user.passwordResetExpires = new Date(Date.now() + 60 * 60 * 1000);
+  await user.save();
+  try {
+    await sendPasswordResetEmail({
+      to: user.email,
+      fullName: user.fullName,
+      email: user.email,
+      token,
+    });
+  } catch (e) {
+    console.error('[auth] forgot-password email:', e);
+  }
+  return res.json(generic);
+});
+
+/**
+ * Réinitialisation avec jeton reçu par e-mail.
+ * POST { email, token, newPassword }
+ */
+const resetPassword = asyncHandler(async (req, res) => {
+  const email = String(req.body?.email ?? '')
+    .trim()
+    .toLowerCase();
+  const token = String(req.body?.token ?? '').trim();
+  const newPassword = String(req.body?.newPassword ?? '');
+  if (!email || !token) {
+    throw new HttpError(400, 'E-mail et code de réinitialisation requis.');
+  }
+  if (newPassword.length < 8) {
+    throw new HttpError(400, 'Le nouveau mot de passe doit contenir au moins 8 caractères.');
+  }
+  const user = await User.findOne({ email }).select('+passwordHash +passwordResetToken +passwordResetExpires');
+  if (!user) {
+    throw new HttpError(400, 'Code invalide ou expiré. Demandez un nouvel e-mail.');
+  }
+  const exp = user.passwordResetExpires ? new Date(user.passwordResetExpires).getTime() : 0;
+  if (!user.passwordResetToken || exp < Date.now()) {
+    throw new HttpError(400, 'Code invalide ou expiré. Demandez un nouvel e-mail.');
+  }
+  if (!timingSafeEqualString(user.passwordResetToken, token)) {
+    throw new HttpError(400, 'Code invalide ou expiré. Demandez un nouvel e-mail.');
+  }
+  user.passwordHash = await bcrypt.hash(newPassword, 12);
+  user.passwordResetToken = null;
+  user.passwordResetExpires = null;
+  user.mustChangePassword = false;
+  await user.save();
+  res.json({ ok: true, message: 'Mot de passe mis à jour. Vous pouvez vous connecter.' });
+});
+
 const registerPushToken = asyncHandler(async (req, res) => {
   const token = String(req.body?.token ?? '').trim();
   if (!token) {
@@ -75,4 +171,13 @@ const registerPushToken = asyncHandler(async (req, res) => {
   res.json({ ok: true });
 });
 
-module.exports = { login, me, firstLoginPassword, presenceQr, registerPushToken };
+module.exports = {
+  login,
+  me,
+  firstLoginPassword,
+  presenceQr,
+  signInternalRegulation,
+  registerPushToken,
+  forgotPassword,
+  resetPassword,
+};

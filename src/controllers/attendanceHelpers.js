@@ -1,6 +1,7 @@
 const User = require('../models/User');
 const { HttpError } = require('../utils/httpError');
 const { appendAudit } = require('../services/auditService');
+const { addGamificationPoints, POINTS } = require('../services/gamificationService');
 
 async function recordPresence(action, volunteerUserId, req, { manual }) {
   const volunteer = await User.findById(volunteerUserId);
@@ -26,6 +27,7 @@ async function recordPresence(action, volunteerUserId, req, { manual }) {
   ];
   action.timeline = [...(action.timeline ?? []), `Présence enregistrée (${volunteerUserId}${manual ? ', manuel' : ''})`];
   await action.save();
+  await addGamificationPoints(volunteerUserId, POINTS.ATTENDANCE_FIRST_MARK);
   await appendAudit(req.user, {
     action: manual ? 'attendance.manual' : 'attendance.marked',
     entityType: 'campaign',

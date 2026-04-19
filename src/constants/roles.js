@@ -13,6 +13,8 @@ const ROLES = {
   RESPONSABLE_SECOURS_CATASTROPHE: 'responsable secours et catastrophe',
   RESPONSABLE_SANTE: 'responsable sante',
   VOLONTAIRE_ACTIF: 'volontaire actif',
+  /** Comptes entreprise — plusieurs comptes possibles (non exclusif). */
+  SPONSOR: 'sponsor',
 };
 
 const FULL_COORDINATION = {
@@ -20,8 +22,10 @@ const FULL_COORDINATION = {
   canEditFamily: true,
   canValidateFamily: true,
   canReadAllFamilyRecords: true,
+  canAccessFamilyDirectory: false,
   canRequestAction: true,
   canModerateAction: true,
+  canChangeCampaignStatus: true,
   canCreateDirectAction: true,
   canCreateActionDemand: true,
   canApproveDemand: true,
@@ -50,13 +54,20 @@ const DIRECTION_NON_PRES_VP_PERMISSIONS = {
   canManageVolunteerAccounts: false,
 };
 
+const TRESORIER_PERMISSIONS = {
+  ...DIRECTION_NON_PRES_VP_PERMISSIONS,
+  canChangeCampaignStatus: false,
+};
+
 const RESPONSABLE_METIER_PERMISSIONS = {
   canCreateFamily: true,
   canEditFamily: true,
   canValidateFamily: false,
   canReadAllFamilyRecords: false,
+  canAccessFamilyDirectory: false,
   canRequestAction: true,
   canModerateAction: true,
+  canChangeCampaignStatus: true,
   canCreateDirectAction: true,
   canCreateActionDemand: true,
   canApproveDemand: true,
@@ -85,8 +96,10 @@ const VOLONTAIRE_PERMISSIONS = {
   canEditFamily: true,
   canValidateFamily: false,
   canReadAllFamilyRecords: false,
+  canAccessFamilyDirectory: false,
   canRequestAction: true,
   canModerateAction: false,
+  canChangeCampaignStatus: false,
   canCreateDirectAction: false,
   canCreateActionDemand: true,
   canApproveDemand: false,
@@ -109,12 +122,37 @@ const RESPONSABLE_JEUNESSE_PERMISSIONS = {
   canManageVolunteerAccounts: true,
 };
 
+const VOLONTAIRE_PLATFORM = {
+  canCreateSignalReport: true,
+  canDeclareOwnAbsence: true,
+  canViewLeaderboard: true,
+  canCreateReferral: true,
+  canViewActionCalendar: true,
+  canViewFaq: true,
+  canViewNews: true,
+  canViewInternalResources: true,
+  canRequestCertificate: true,
+  canSubmitCampaignEvaluation: true,
+  canManageOwnReminderPreferences: true,
+  canAccessStockManagement: true,
+};
+
+const BUREAU_PLATFORM = {
+  canManageSignalReports: true,
+  canAccessInternalRemarks: true,
+  canViewTeamAbsences: true,
+  canModerateReferrals: true,
+  canManageBureauTodos: true,
+  canValidateCertificates: true,
+  canPublishNews: true,
+};
+
 const ROLE_PERMISSIONS = {
-  [ROLES.PRESIDENT]: DIRECTION_PERMISSIONS,
-  [ROLES.VICE_PRESIDENT]: DIRECTION_PERMISSIONS,
+  [ROLES.PRESIDENT]: { ...DIRECTION_PERMISSIONS, canAccessFamilyDirectory: true },
+  [ROLES.VICE_PRESIDENT]: { ...DIRECTION_PERMISSIONS, canAccessFamilyDirectory: true },
   [ROLES.SECRETAIRE_GENERALE]: DIRECTION_NON_PRES_VP_PERMISSIONS,
-  [ROLES.TRESORIER]: DIRECTION_NON_PRES_VP_PERMISSIONS,
-  [ROLES.RESPONSABLE_SOCIALE]: RESPONSABLE_SOCIALE_PERMISSIONS,
+  [ROLES.TRESORIER]: TRESORIER_PERMISSIONS,
+  [ROLES.RESPONSABLE_SOCIALE]: { ...RESPONSABLE_SOCIALE_PERMISSIONS, canAccessFamilyDirectory: true },
   [ROLES.RESPONSABLE_JEUNESSE]: RESPONSABLE_JEUNESSE_PERMISSIONS,
   [ROLES.RESPONSABLE_DIFFUSION]: RESPONSABLE_METIER_PERMISSIONS,
   [ROLES.RESPONSABLE_SECOURS_CATASTROPHE]: RESPONSABLE_METIER_PERMISSIONS,
@@ -124,6 +162,7 @@ const ROLE_PERMISSIONS = {
     canManageFormationsSecourisme: true,
   },
   [ROLES.VOLONTAIRE_ACTIF]: VOLONTAIRE_PERMISSIONS,
+  [ROLES.SPONSOR]: { ...VOLONTAIRE_PERMISSIONS },
 };
 
 Object.values(ROLES).forEach((role) => {
@@ -131,6 +170,31 @@ Object.values(ROLES).forEach((role) => {
     ROLE_PERMISSIONS[role] = { ...RESPONSABLE_METIER_PERMISSIONS };
   }
 });
+
+const GAMIFICATION_ROLES = new Set([
+  ROLES.PRESIDENT,
+  ROLES.VICE_PRESIDENT,
+  ROLES.RESPONSABLE_JEUNESSE,
+]);
+const PARTNER_MANAGEMENT_ROLES = new Set([ROLES.PRESIDENT, ROLES.VICE_PRESIDENT, ROLES.TRESORIER]);
+const CONTENT_STEWARD_ROLES = new Set([ROLES.PRESIDENT, ROLES.VICE_PRESIDENT, ROLES.SECRETAIRE_GENERALE]);
+
+Object.entries(ROLE_PERMISSIONS).forEach(([role, perms]) => {
+  if (role === ROLES.SPONSOR) return;
+  if (role === ROLES.VOLONTAIRE_ACTIF) {
+    Object.assign(perms, VOLONTAIRE_PLATFORM);
+  } else {
+    Object.assign(perms, VOLONTAIRE_PLATFORM, BUREAU_PLATFORM);
+  }
+  perms.canManageGamification = GAMIFICATION_ROLES.has(role);
+  perms.canManagePartners = PARTNER_MANAGEMENT_ROLES.has(role);
+  perms.canManageFaq = CONTENT_STEWARD_ROLES.has(role);
+  perms.canManageInternalResources = CONTENT_STEWARD_ROLES.has(role);
+});
+
+ROLE_PERMISSIONS[ROLES.SPONSOR] = Object.fromEntries(
+  Object.keys(ROLE_PERMISSIONS[ROLES.VOLONTAIRE_ACTIF]).map((k) => [k, false]),
+);
 
 function getRolePermissions(role) {
   return ROLE_PERMISSIONS[role] ?? VOLONTAIRE_PERMISSIONS;

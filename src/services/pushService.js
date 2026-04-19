@@ -1,6 +1,13 @@
 const User = require('../models/User');
+const { appendInboxForUsers } = require('./notificationInboxService');
 
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
+
+/**
+ * Fichier embarqué via expo-notifications `sounds` dans app.json (ex. ./src/assets/son/notification.wav).
+ * iOS : champ `sound` du message Expo. Android : canal `crt-rades` (voir pushNotifications.js côté app).
+ */
+const DEFAULT_PUSH_SOUND = process.env.PUSH_NOTIFICATION_SOUND || 'notification.wav';
 
 /**
  * Envoie des notifications via l’API Expo Push (lots de 100).
@@ -44,11 +51,17 @@ async function sendExpoPushMessages(messages) {
 
 /**
  * @param {string[]} userIds
- * @param {{ title: string, body: string, data?: object }} payload
+ * @param {{ title: string, body: string, data?: object, sound?: string | null }} payload
  */
 async function sendPushToUserIds(userIds, payload) {
   const ids = [...new Set((userIds || []).filter(Boolean))];
   if (!ids.length) return { sent: 0, errors: [] };
+
+  await appendInboxForUsers(ids, {
+    title: payload.title,
+    body: payload.body,
+    data: payload.data ?? {},
+  });
 
   const users = await User.find({ _id: { $in: ids } })
     .select('+pushExpoTokens')
@@ -65,9 +78,11 @@ async function sendPushToUserIds(userIds, payload) {
   if (!tokens.length) {
     return { sent: 0, errors: ['Aucun jeton push enregistré pour les destinataires.'] };
   }
+  const sound = payload.sound !== undefined ? payload.sound : DEFAULT_PUSH_SOUND;
   const messages = tokens.map((to) => ({
     to,
-    sound: 'default',
+    ...(sound ? { sound } : {}),
+    channelId: 'crt-rades',
     title: payload.title,
     body: payload.body,
     data: payload.data ?? {},

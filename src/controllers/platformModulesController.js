@@ -15,6 +15,7 @@ const FaqEntry = require('../models/FaqEntry');
 const InternalDocument = require('../models/InternalDocument');
 const NewsPost = require('../models/NewsPost');
 const CampaignEvaluation = require('../models/CampaignEvaluation');
+const { logger } = require('../logger');
 const { hasPermission } = require('../services/effectivePermissions');
 const { HttpError } = require('../utils/httpError');
 const { asyncHandler } = require('../utils/asyncHandler');
@@ -511,7 +512,7 @@ const createReferral = asyncHandler(async (req, res) => {
     to: inviteeEmail,
     inviteeName,
     sponsorFullName: req.user?.fullName || '',
-  }).catch((e) => console.error('[referral] invitation email:', e));
+  }).catch((e) => logger.error({ err: e }, '[referral] invitation email failed'));
   res.status(201).json(j(doc));
 });
 
@@ -537,7 +538,7 @@ const patchReferral = asyncHandler(async (req, res) => {
     sendReferralAcceptedEmail({
       to: String(doc.inviteeEmail).trim().toLowerCase(),
       inviteeName: doc.inviteeName || 'Invité',
-    }).catch((e) => console.error('[referral] accepted email:', e));
+    }).catch((e) => logger.error({ err: e }, '[referral] accepted email failed'));
   }
   res.json(j(doc));
 });
@@ -697,7 +698,7 @@ async function finalizeCertificateIfNeeded(req, cert) {
   sendCertificateReadyEmail({
     to: volunteer.email,
     fullName: volunteer.fullName,
-  }).catch((e) => console.error('[cert] ready email:', e));
+  }).catch((e) => logger.error({ err: e }, '[cert] ready email failed'));
   return cert;
 }
 

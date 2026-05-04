@@ -178,6 +178,13 @@ const GAMIFICATION_ROLES = new Set([
 ]);
 const PARTNER_MANAGEMENT_ROLES = new Set([ROLES.PRESIDENT, ROLES.VICE_PRESIDENT, ROLES.TRESORIER]);
 const CONTENT_STEWARD_ROLES = new Set([ROLES.PRESIDENT, ROLES.VICE_PRESIDENT, ROLES.SECRETAIRE_GENERALE]);
+/** Candidatures & messages depuis l’espace public (sans compte). */
+const BUREAU_INBOX_ROLES = new Set([
+  ROLES.PRESIDENT,
+  ROLES.VICE_PRESIDENT,
+  ROLES.SECRETAIRE_GENERALE,
+  ROLES.RESPONSABLE_JEUNESSE,
+]);
 
 Object.entries(ROLE_PERMISSIONS).forEach(([role, perms]) => {
   if (role === ROLES.SPONSOR) return;
@@ -190,6 +197,7 @@ Object.entries(ROLE_PERMISSIONS).forEach(([role, perms]) => {
   perms.canManagePartners = PARTNER_MANAGEMENT_ROLES.has(role);
   perms.canManageFaq = CONTENT_STEWARD_ROLES.has(role);
   perms.canManageInternalResources = CONTENT_STEWARD_ROLES.has(role);
+  perms.canAccessBureauInbox = BUREAU_INBOX_ROLES.has(role);
 });
 
 ROLE_PERMISSIONS[ROLES.SPONSOR] = Object.fromEntries(

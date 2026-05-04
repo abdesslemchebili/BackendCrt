@@ -5,6 +5,7 @@ const { getRolePermissions } = require('../constants/roles');
 const { HttpError } = require('../utils/httpError');
 const { asyncHandler } = require('../utils/asyncHandler');
 const XLSX = require('xlsx');
+const { getFamilyRadesZoneLabel } = require('../constants/familyRadesZones');
 
 function assertDashboardAccess(user) {
   if (user.isAdmin || getRolePermissions(user.role).canViewGlobalStatistics) return;
@@ -31,7 +32,8 @@ const summary = asyncHandler(async (req, res) => {
         }
       : {};
 
-  const [byStatus, byZone, bySection, byMonth, operatingZones, familyByStatus] = await Promise.all([
+  const [byStatus, byZone, bySection, byMonth, operatingZones, familyByStatus, familiesByRadesZoneRaw] =
+    await Promise.all([
     CampaignAction.aggregate([
       { $match: dateMatch },
       { $group: { _id: '$status', count: { $sum: 1 } } },
@@ -78,6 +80,10 @@ const summary = asyncHandler(async (req, res) => {
       { $group: { _id: '$operatingZone', count: { $sum: 1 } } },
     ]),
     Family.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
+    Family.aggregate([
+      { $group: { _id: '$radesZone', count: { $sum: 1 } } },
+      { $sort: { count: -1 } },
+    ]),
   ]);
 
   const campaigns = await CampaignAction.find(dateMatch).lean();
@@ -113,6 +119,11 @@ const summary = asyncHandler(async (req, res) => {
     })),
     operatingZones: operatingZones.map((r) => ({ zone: r._id, count: r.count })),
     familiesInDb: familyByStatus.map((r) => ({ status: r._id, count: r.count })),
+    familiesByRadesZone: familiesByRadesZoneRaw.map((r) => ({
+      zoneId: r._id,
+      label: r._id ? getFamilyRadesZoneLabel(r._id) : 'Non renseigné (anciennes fiches)',
+      count: r.count,
+    })),
     impactTotals: impact,
   });
 });
@@ -149,6 +160,12 @@ function buildWorkbook(data) {
   }
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(tsRows), 'Dans le temps');
 
+  const famZoneRows = [['Quartier famille (Radès / Ben Arous)', 'Effectif']];
+  for (const r of data.familiesByRadesZone ?? []) {
+    famZoneRows.push([r.label, r.count]);
+  }
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(famZoneRows), 'Familles par quartier');
+
   return wb;
 }
 
@@ -166,7 +183,7 @@ const exportExcel = asyncHandler(async (req, res) => {
         }
       : {};
 
-  const [byStatus, byZone, bySection, byMonth, familyByStatus] = await Promise.all([
+  const [byStatus, byZone, bySection, byMonth, familyByStatus, familiesByRadesZoneRaw] = await Promise.all([
     CampaignAction.aggregate([
       { $match: dateMatch },
       { $group: { _id: '$status', count: { $sum: 1 } } },
@@ -209,6 +226,10 @@ const exportExcel = asyncHandler(async (req, res) => {
       { $sort: { '_id.y': 1, '_id.m': 1 } },
     ]),
     Family.aggregate([{ $group: { _id: '$status', count: { $sum: 1 } } }]),
+    Family.aggregate([
+      { $group: { _id: '$radesZone', count: { $sum: 1 } } },
+      { $sort: { count: -1 } },
+    ]),
   ]);
 
   const campaigns = await CampaignAction.find(dateMatch).lean();
@@ -242,6 +263,11 @@ const exportExcel = asyncHandler(async (req, res) => {
       deliveredPacks: r.deliveredPacks,
     })),
     familiesInDb: familyByStatus.map((r) => ({ status: r._id, count: r.count })),
+    familiesByRadesZone: familiesByRadesZoneRaw.map((r) => ({
+      zoneId: r._id,
+      label: r._id ? getFamilyRadesZoneLabel(r._id) : 'Non renseigné (anciennes fiches)',
+      count: r.count,
+    })),
     impactTotals,
   };
 
@@ -267,7 +293,7 @@ const exportPdf = asyncHandler(async (req, res) => {
         }
       : {};
 
-  const [byStatus, byZone, byMonth] = await Promise.all([
+  const [byStatus, byZone, byMonth, familiesByRadesZoneRaw] = await Promise.all([
     CampaignAction.aggregate([
       { $match: dateMatch },
       { $group: { _id: '$status', count: { $sum: 1 } } },
@@ -297,6 +323,10 @@ const exportPdf = asyncHandler(async (req, res) => {
       },
       { $sort: { '_id.y': 1, '_id.m': 1 } },
     ]),
+    Family.aggregate([
+      { $group: { _id: '$radesZone', count: { $sum: 1 } } },
+      { $sort: { count: -1 } },
+    ]),
   ]);
 
   const campaigns = await CampaignAction.find(dateMatch).lean();
@@ -312,6 +342,12 @@ const exportPdf = asyncHandler(async (req, res) => {
     },
     { familiesGoal: 0, packsGoal: 0, familiesDone: 0, packsDone: 0 },
   );
+
+  const familiesByRadesZone = familiesByRadesZoneRaw.map((r) => ({
+    zoneId: r._id,
+    label: r._id ? getFamilyRadesZoneLabel(r._id) : 'Non renseigné (anciennes fiches)',
+    count: r.count,
+  }));
 
   const doc = new PDFDocument({ margin: 48 });
   res.setHeader('Content-Type', 'application/pdf');
@@ -351,6 +387,11 @@ const exportPdf = asyncHandler(async (req, res) => {
       .text(
         `${t._id.y}-${String(t._id.m).padStart(2, '0')} — campagnes: ${t.campaigns}, familles: ${t.deliveredFamilies}`,
       );
+  }
+  doc.moveDown(0.8);
+  doc.fontSize(11).text('Familles en base par quartier (Radès / Ben Arous)', { underline: true });
+  for (const r of familiesByRadesZone) {
+    doc.fontSize(10).text(`${r.label} : ${r.count}`);
   }
   doc.end();
 });

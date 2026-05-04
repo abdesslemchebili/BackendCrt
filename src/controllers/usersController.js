@@ -5,6 +5,8 @@ const jwt = require('jsonwebtoken');
 const PDFDocument = require('pdfkit');
 const QRCode = require('qrcode');
 const User = require('../models/User');
+const CampaignAction = require('../models/CampaignAction');
+const VolunteerCertificateRequest = require('../models/VolunteerCertificateRequest');
 const { UPLOAD_ROOT } = require('../middleware/uploadLocal');
 const { ROLES, getRolePermissions } = require('../constants/roles');
 const { HttpError } = require('../utils/httpError');
@@ -13,6 +15,7 @@ const { generateRandomPassword } = require('../utils/password');
 const { appendAudit } = require('../services/auditService');
 const { convertUploadToWebpIfImage } = require('../utils/imageWebp');
 const { sendVolunteerWelcomeEmail } = require('../services/transactionalEmails');
+const { logger } = require('../logger');
 const {
   mergeFormationDiffusion,
   mergeFormationFps,
@@ -148,7 +151,7 @@ const createVolunteer = asyncHandler(async (req, res) => {
     fullName,
     email: user.email,
     plainPassword,
-  }).catch((err) => console.error('[users] welcome email:', err));
+  }).catch((err) => logger.error({ err }, '[users] welcome email failed'));
   res.status(201).json({
     id: user.id,
     plainPassword,
@@ -308,6 +311,28 @@ const downloadBadgePdf = asyncHandler(async (req, res) => {
   doc.end();
 });
 
+/** Journalise un export carte (PDF généré côté app) sans régénérer le QR. */
+const logBadgeExportAudit = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const target = await User.findById(id);
+  if (!target || target.archived) throw new HttpError(404, 'Utilisateur introuvable.');
+
+  const self = req.userId === id;
+  const p = getRolePermissions(req.user.role);
+  if (!self && !p.canManageVolunteerAccounts && !req.user.isAdmin) {
+    throw new HttpError(403, 'Accès refusé.');
+  }
+
+  await appendAudit(req.user, {
+    action: 'user.badge_exported',
+    entityType: 'user',
+    entityId: id,
+    summary: `Export carte bénévole: ${target.fullName}`,
+    meta: { source: 'app_client_pdf' },
+  });
+  res.json({ ok: true });
+});
+
 const uploadAvatar = asyncHandler(async (req, res) => {
   const { id } = req.params;
   if (
@@ -355,9 +380,17 @@ const deleteAvatar = asyncHandler(async (req, res) => {
 });
 
 const getAvatar = asyncHandler(async (req, res) => {
-  const user = await User.findById(req.params.id);
+  const { id } = req.params;
+  const user = await User.findById(id);
   if (!user || !user.avatarStoredName) {
     throw new HttpError(404, 'Photo introuvable.');
+  }
+  const self = req.userId === id;
+  const p = getRolePermissions(req.user.role);
+  const canView =
+    self || req.user.isAdmin || p.canManageVolunteerAccounts || p.canViewVolunteers;
+  if (!canView) {
+    throw new HttpError(403, 'Accès refusé.');
   }
   const safe = path.basename(user.avatarStoredName);
   const abs = path.join(UPLOAD_ROOT, safe);
@@ -487,6 +520,149 @@ const patchFamilyDirectoryAccess = asyncHandler(async (req, res) => {
   return res.json(target.toJSON());
 });
 
+/**
+ * Parcours bénévole agrégé : formations, campagnes / présences, certificats (selon les droits).
+ * GET /users/:id/resume
+ */
+const getVolunteerResume = asyncHandler(async (req, res) => {
+  const { id } = req.params;
+  const target = await User.findById(id).lean({ virtuals: true });
+  if (!target || target.archived) throw new HttpError(404, 'Utilisateur introuvable.');
+
+  const self = req.userId === id;
+  const p = getRolePermissions(req.user.role);
+  const canView =
+    self || req.user.isAdmin || p.canManageVolunteerAccounts || p.canViewVolunteers;
+  if (!canView) {
+    throw new HttpError(403, 'Accès refusé.');
+  }
+
+  const canSeeCertificates =
+    self ||
+    req.user.isAdmin ||
+    p.canManageVolunteerAccounts ||
+    p.canValidateCertificates;
+
+  const tid = id;
+  const isSponsor = target.role === ROLES.SPONSOR;
+
+  const volunteer = {
+    id: tid,
+    fullName: target.fullName ?? '',
+    email: target.email ?? '',
+    phone: target.phone ?? '',
+    role: target.role,
+    volunteerOperationalStatus: target.volunteerOperationalStatus ?? 'active',
+    internalRegulationSignedAt: target.internalRegulationSignedAt ?? null,
+    volunteerConfirmed: volunteerConfirmedForPlain(target),
+    volunteerSecouriste: secouristeForPlain(target),
+    volunteerSecouriste2emeNiveau: secouriste2emeNiveauForPlain(target),
+    gamification: {
+      points: target.gamification?.points ?? 0,
+      badges: Array.isArray(target.gamification?.badges)
+        ? target.gamification.badges.map((b) => ({
+            key: b.key,
+            label: b.label ?? '',
+            earnedAt: b.earnedAt,
+          }))
+        : [],
+    },
+  };
+
+  if (isSponsor) {
+    return res.json({
+      volunteer,
+      formationAlerts: [],
+      formations: [],
+      campaigns: [],
+      certificates: [],
+      meta: { kind: 'sponsor', message: 'Parcours bénévole non applicable aux comptes partenaires.' },
+    });
+  }
+
+  const formations = Array.isArray(target.formations) ? [...target.formations] : [];
+  formations.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+
+  /** Parcours : uniquement campagnes terminées (ou archivées) avec au moins une présence enregistrée pour ce bénévole. */
+  const RESUME_CAMPAIGN_STATUSES = new Set(['completed', 'archived']);
+
+  const actions = await CampaignAction.find({
+    $and: [
+      { status: { $in: [...RESUME_CAMPAIGN_STATUSES] } },
+      { 'attendanceRecords.volunteerUserId': tid },
+    ],
+  })
+    .sort({ 'logistics.startDate': -1, updatedAt: -1 })
+    .limit(250)
+    .lean();
+
+  const campaigns = actions.map((doc) => {
+    const actionId = doc._id.toString();
+    const participants = doc.participantVolunteerIds ?? [];
+    const asParticipant = participants.includes(tid);
+    const asResponsible = doc.owner?.responsibleUserId === tid;
+    const myRecords = (doc.attendanceRecords ?? []).filter((r) => r.volunteerUserId === tid);
+    const slotById = new Map((doc.attendanceSlots ?? []).map((s) => [s.slotId, s]));
+
+    return {
+      actionId,
+      title: doc.title ?? '',
+      status: doc.status ?? '',
+      type: doc.type ?? '',
+      logistics: {
+        startDate: doc.logistics?.startDate ?? null,
+        endDate: doc.logistics?.endDate ?? null,
+        governorate: doc.logistics?.governorate ?? null,
+      },
+      participation: {
+        asParticipant,
+        asResponsible,
+        attendanceCount: myRecords.length,
+      },
+      attendances: myRecords.map((r) => {
+        const slot = r.slotId ? slotById.get(r.slotId) : null;
+        return {
+          markedAt: r.markedAt,
+          slotId: r.slotId ?? null,
+          slotDate: slot?.date ?? null,
+          slotStartTime: slot?.startTime ?? null,
+          slotEndTime: slot?.endTime ?? null,
+          manual: !!r.manual,
+        };
+      }),
+    };
+  });
+
+  let certificates = [];
+  if (canSeeCertificates) {
+    const certDocs = await VolunteerCertificateRequest.find({ volunteerUserId: tid })
+      .sort({ createdAt: -1 })
+      .limit(50)
+      .lean();
+    certificates = certDocs.map((c) => ({
+      id: c._id.toString(),
+      status: c.status,
+      createdAt: c.createdAt,
+      updatedAt: c.updatedAt,
+      validationsCount: (c.validations ?? []).length,
+      hasPdf: !!c.pdfAttachmentId,
+      refusalReason: c.status === 'refuse' ? c.refusalReason || '' : '',
+    }));
+  }
+
+  res.json({
+    volunteer,
+    formationAlerts: formationAlertsForUser(target),
+    formations,
+    campaigns,
+    certificates,
+    meta: {
+      campaignsTotal: campaigns.length,
+      generatedAt: new Date().toISOString(),
+    },
+  });
+});
+
 module.exports = {
   list,
   createVolunteer,
@@ -495,6 +671,8 @@ module.exports = {
   setArchived,
   certificationAlerts,
   downloadBadgePdf,
+  logBadgeExportAudit,
+  getVolunteerResume,
   uploadAvatar,
   deleteAvatar,
   getAvatar,

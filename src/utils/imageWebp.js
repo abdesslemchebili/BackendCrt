@@ -1,4 +1,5 @@
 const fs = require('fs');
+const { logger } = require('../logger');
 const path = require('path');
 const sharp = require('sharp');
 const { UPLOAD_ROOT } = require('../middleware/uploadLocal');
@@ -59,7 +60,7 @@ async function convertUploadToWebpIfImage(file) {
     };
   } catch (err) {
     // Formats exotiques / erreur sharp : conserver le fichier original
-    console.error('[imageWebp] conversion WebP ignorée:', err?.message || err);
+    logger.warn({ err }, '[imageWebp] conversion WebP ignorée');
     return {
       storedName: file.filename,
       mimeType: file.mimetype || 'application/octet-stream',

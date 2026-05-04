@@ -5,6 +5,18 @@ const morgan = require('morgan');
 const apiRouter = require('./routes/api');
 const { errorHandler } = require('./middleware/errorHandler');
 
+function getCorsOrigin() {
+  const nodeEnv = process.env.NODE_ENV || 'development';
+  const raw = process.env.CORS_ORIGIN;
+  if (nodeEnv !== 'production') {
+    return raw === '*' || !raw ? true : raw.split(',').map((s) => s.trim());
+  }
+  return (raw || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
 function createApp() {
   const app = express();
   if (process.env.NODE_ENV === 'production' || process.env.TRUST_PROXY === 'true') {
@@ -13,7 +25,7 @@ function createApp() {
   app.use(helmet());
   app.use(
     cors({
-      origin: process.env.CORS_ORIGIN === '*' || !process.env.CORS_ORIGIN ? true : process.env.CORS_ORIGIN.split(',').map((s) => s.trim()),
+      origin: getCorsOrigin(),
       credentials: true,
     }),
   );

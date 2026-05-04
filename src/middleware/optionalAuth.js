@@ -15,6 +15,9 @@ const optionalAuth = asyncHandler(async (req, res, next) => {
   }
   try {
     const payload = jwt.verify(token, secret);
+    if (payload.typ === 'refresh' || payload.typ === 'presence') {
+      return next();
+    }
     const user = await User.findById(payload.sub);
     if (user && !user.archived) {
       req.user = user;

@@ -1,8 +1,14 @@
 const express = require('express');
 const { requireAuth } = require('../middleware/auth');
 const { requirePermission } = require('../middleware/permissions');
-const { loginLimiter, authFlowLimiter } = require('../middleware/loginRateLimit');
-const { upload, uploadAvatar } = require('../middleware/uploadLocal');
+const {
+  refreshLimiter,
+  loginLimiter,
+  authFlowLimiter,
+  publicVolunteerApplyLimiter,
+  publicBoardContactLimiter,
+} = require('../middleware/loginRateLimit');
+const { upload, uploadAvatar, uploadPublicCv } = require('../middleware/uploadLocal');
 const authController = require('../controllers/authController');
 const usersController = require('../controllers/usersController');
 const familiesController = require('../controllers/familiesController');
@@ -18,16 +24,34 @@ const colisController = require('../controllers/colisController');
 const platformModulesController = require('../controllers/platformModulesController');
 const formationMultiplayerController = require('../controllers/formationMultiplayerController');
 const stockController = require('../controllers/stockController');
+const publicApplicationsController = require('../controllers/publicApplicationsController');
+const publicContactController = require('../controllers/publicContactController');
+const bureauInboxController = require('../controllers/bureauInboxController');
 const { optionalAuth } = require('../middleware/optionalAuth');
 
 const router = express.Router();
 
 router.post('/auth/login', loginLimiter, authController.login);
+router.post('/auth/refresh', refreshLimiter, authController.refresh);
 router.post('/auth/forgot-password', authFlowLimiter, authController.forgotPassword);
 router.post('/auth/reset-password', authFlowLimiter, authController.resetPassword);
 
 /** Public colis lookup by opaque token (QR). Optional Bearer → fuller payload if authorized. */
 router.get('/public/colis/:token', optionalAuth, colisController.publicGetByToken);
+/** Campagnes terminées publiées volontairement (aucune donnée nominative ni périmètre interne). */
+router.get('/public/showcase/campaigns', actionsController.listPublicShowcase);
+router.get('/public/showcase/campaigns/:id', actionsController.getPublicShowcaseById);
+router.post(
+  '/public/volunteer-applications',
+  publicVolunteerApplyLimiter,
+  uploadPublicCv.single('cv'),
+  publicApplicationsController.createVolunteerApplication,
+);
+router.post(
+  '/public/board-contact',
+  publicBoardContactLimiter,
+  publicContactController.createBoardContactMessage,
+);
 
 router.use('/auth', requireAuth);
 router.get('/auth/me', authController.me);
@@ -61,6 +85,8 @@ router.patch(
   usersController.setArchived,
 );
 router.get('/users/:id/carte-benevole', requireAuth, usersController.downloadBadgePdf);
+router.post('/users/:id/carte-benevole/audit', requireAuth, usersController.logBadgeExportAudit);
+router.get('/users/:id/resume', requireAuth, usersController.getVolunteerResume);
 router.get('/users/:id/avatar', requireAuth, usersController.getAvatar);
 router.post('/users/:id/avatar', requireAuth, uploadAvatar.single('file'), usersController.uploadAvatar);
 router.delete('/users/:id/avatar', requireAuth, usersController.deleteAvatar);
@@ -90,14 +116,27 @@ router.get('/attachments/:id/file', requireAuth, attachmentsController.download)
 
 router.get('/families', requireAuth, requirePermission('canAccessFamilyDirectory'), familiesController.list);
 router.post('/families', requireAuth, requirePermission('canCreateFamily'), familiesController.create);
+/** Route plus spécifique avant `/families/:id` pour éviter que `id` absorbe `…/status`. */
 router.patch(
   '/families/:id/status',
   requireAuth,
   requirePermission('canValidateFamily'),
   familiesController.updateStatus,
 );
+router.patch(
+  '/families/:id',
+  requireAuth,
+  requirePermission('canEditFamily'),
+  familiesController.update,
+);
 
 router.get('/actions', requireAuth, actionsController.list);
+/** Créneaux présence : avant les routes colis pour éviter tout ambiguïté de matching. */
+router.get('/actions/:id/attendance', requireAuth, attendanceController.listAttendance);
+router.put('/actions/:id/attendance/schedule', requireAuth, attendanceController.putAttendanceSchedule);
+router.post('/actions/:id/attendance/schedule', requireAuth, attendanceController.putAttendanceSchedule);
+router.post('/actions/:id/attendance/scan', requireAuth, attendanceController.scanQr);
+router.post('/actions/:id/attendance/manual', requireAuth, attendanceController.manualMark);
 router.get(
   '/actions/:actionId/colis/export-tags.pdf',
   requireAuth,
@@ -130,11 +169,14 @@ router.post(
 router.post('/actions/:actionId/colis/:colisId/deliver', requireAuth, colisController.deliver);
 router.post('/colis/deliver-token/:token', requireAuth, colisController.deliverByToken);
 
-router.get('/actions/:id/attendance', requireAuth, attendanceController.listAttendance);
-router.post('/actions/:id/attendance/scan', requireAuth, attendanceController.scanQr);
-router.post('/actions/:id/attendance/manual', requireAuth, attendanceController.manualMark);
 router.put('/actions/:id/checklist', requireAuth, actionsController.putChecklist);
 router.patch('/actions/:id/metrics', requireAuth, actionsController.patchMetrics);
+router.patch(
+  '/actions/:id/public-showcase',
+  requireAuth,
+  requirePermission('canChangeCampaignStatus'),
+  actionsController.patchPublicShowcase,
+);
 router.get('/actions/:id', requireAuth, actionsController.getById);
 router.post('/actions', requireAuth, requirePermission('canCreateDirectAction'), actionsController.create);
 router.patch(
@@ -250,6 +292,43 @@ router.get('/platform/bureau-todos', requireAuth, platformModulesController.list
 router.post('/platform/bureau-todos', requireAuth, platformModulesController.createBureauTodo);
 router.patch('/platform/bureau-todos/:id', requireAuth, platformModulesController.patchBureauTodo);
 router.delete('/platform/bureau-todos/:id', requireAuth, platformModulesController.deleteBureauTodo);
+
+router.get(
+  '/platform/bureau-inbox/summary',
+  requireAuth,
+  requirePermission('canAccessBureauInbox'),
+  bureauInboxController.summary,
+);
+router.get(
+  '/platform/bureau-inbox/volunteer-applications',
+  requireAuth,
+  requirePermission('canAccessBureauInbox'),
+  bureauInboxController.listVolunteerApplications,
+);
+router.get(
+  '/platform/bureau-inbox/board-messages',
+  requireAuth,
+  requirePermission('canAccessBureauInbox'),
+  bureauInboxController.listBoardMessages,
+);
+router.patch(
+  '/platform/bureau-inbox/volunteer-applications/:id',
+  requireAuth,
+  requirePermission('canAccessBureauInbox'),
+  bureauInboxController.patchVolunteerApplication,
+);
+router.patch(
+  '/platform/bureau-inbox/board-messages/:id',
+  requireAuth,
+  requirePermission('canAccessBureauInbox'),
+  bureauInboxController.patchBoardMessage,
+);
+router.get(
+  '/platform/bureau-inbox/volunteer-applications/:id/cv',
+  requireAuth,
+  requirePermission('canAccessBureauInbox'),
+  bureauInboxController.downloadVolunteerCv,
+);
 
 router.get('/platform/action-calendar', requireAuth, platformModulesController.actionCalendar);
 

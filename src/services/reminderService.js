@@ -41,8 +41,11 @@ function collectSoonCampaignLines(activeCampaigns, userId, today, horizon) {
 
 /**
  * Rappels quotidiens : une notification regroupée (push + inbox).
- * Respecte `User.reminderPreferences` (défaut : tout activé).
+ * Préférences : tant que l’écran app « Rappels » est masqué, tout le digest applicable est envoyé
+ * (ignore `User.reminderPreferences` pour éviter des silences involontaires).
  */
+const REMINDER_PREFS_RESPECTED = false;
+
 async function runDailyReminders() {
   const users = await User.find({ archived: false })
     .select('fullName role isAdmin reminderPreferences familyDirectoryAccessExpiresAt')
@@ -69,11 +72,14 @@ async function runDailyReminders() {
   let sent = 0;
   const errors = [];
 
-  const prefs = (u) => ({
-    tasks: u.reminderPreferences?.tasks !== false,
-    appointments: u.reminderPreferences?.appointments !== false,
-    familyVisits: u.reminderPreferences?.familyVisits !== false,
-  });
+  const prefs = (u) =>
+    REMINDER_PREFS_RESPECTED
+      ? {
+          tasks: u.reminderPreferences?.tasks !== false,
+          appointments: u.reminderPreferences?.appointments !== false,
+          familyVisits: u.reminderPreferences?.familyVisits !== false,
+        }
+      : { tasks: true, appointments: true, familyVisits: true };
 
   for (const u of users) {
     const uid = u._id.toString();

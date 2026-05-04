@@ -1,4 +1,5 @@
 const nodemailer = require('nodemailer');
+const { logger } = require('../logger');
 
 function getTransport() {
   const host = process.env.SMTP_HOST;
@@ -23,7 +24,7 @@ function getTransport() {
 async function sendMail(opts) {
   const transport = getTransport();
   if (!transport) {
-    console.warn('[email] SMTP non configuré — message non envoyé.');
+    logger.warn('[email] SMTP non configuré — message non envoyé.');
     return { skipped: true };
   }
   const from = process.env.SMTP_FROM || process.env.SMTP_USER;
@@ -33,7 +34,7 @@ async function sendMail(opts) {
     .filter(Boolean);
   const to = opts.to?.length ? opts.to : defaultTo;
   if (!to.length) {
-    console.warn('[email] Aucun destinataire REPORT_EMAIL_TO.');
+    logger.warn('[email] Aucun destinataire REPORT_EMAIL_TO.');
     return { skipped: true };
   }
   await transport.sendMail({
@@ -52,7 +53,7 @@ async function sendMail(opts) {
 async function sendTransactionalMail(opts) {
   const transport = getTransport();
   if (!transport) {
-    console.warn('[email] SMTP non configuré — e-mail transactionnel non envoyé.');
+    logger.warn('[email] SMTP non configuré — e-mail transactionnel non envoyé.');
     return { skipped: true, reason: 'no_smtp' };
   }
   const list = Array.isArray(opts.to) ? opts.to : [opts.to];

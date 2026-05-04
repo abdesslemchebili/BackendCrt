@@ -41,7 +41,8 @@ async function run() {
   const f1 = await Family.create({
     familyIdentifier: 'CRT-FAM-0001',
     name: 'Famille Gharbi',
-    location: 'Sfax',
+    radesZone: 'rades_medina',
+    location: 'Impasse près de la médina',
     membersCount: 5,
     lastVisit: '2026-03-20',
     status: 'approved',
@@ -58,7 +59,8 @@ async function run() {
   const f2 = await Family.create({
     familyIdentifier: 'CRT-FAM-0002',
     name: 'Famille Jebali',
-    location: 'Kasserine',
+    radesZone: 'rades_meliane',
+    location: 'Rue résidentielle, secteur gare',
     membersCount: 4,
     lastVisit: '2026-03-16',
     status: 'pending',

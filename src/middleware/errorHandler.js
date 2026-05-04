@@ -1,4 +1,5 @@
 const { HttpError } = require('../utils/httpError');
+const { logger } = require('../logger');
 
 // eslint-disable-next-line no-unused-vars
 function errorHandler(err, req, res, next) {
@@ -10,7 +11,7 @@ function errorHandler(err, req, res, next) {
         : err.name === 'MulterError'
           ? 400
           : 500;
-  if (err.message && /Format accepté/i.test(err.message)) {
+  if (err.message && (/Format accepté/i.test(err.message) || /CV : PDF/i.test(err.message))) {
     status = 400;
   }
   const message =
@@ -19,7 +20,7 @@ function errorHandler(err, req, res, next) {
       : err.message || 'Erreur';
 
   if (status === 500) {
-    console.error(err);
+    logger.error({ err }, 'Unhandled error');
   }
 
   res.status(status).json({

@@ -40,4 +40,22 @@ const uploadAvatar = multer({
   },
 });
 
-module.exports = { upload, uploadAvatar, UPLOAD_ROOT, ensureUploadDir };
+/** Candidature publique : CV PDF ou Word, 5 Mo max. */
+const uploadPublicCv = multer({
+  storage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter(_req, file, cb) {
+    const allowed = new Set([
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    ]);
+    if (!file.mimetype || !allowed.has(file.mimetype)) {
+      cb(new Error('CV : PDF ou Word (.doc, .docx) uniquement.'));
+      return;
+    }
+    cb(null, true);
+  },
+});
+
+module.exports = { upload, uploadAvatar, uploadPublicCv, UPLOAD_ROOT, ensureUploadDir };

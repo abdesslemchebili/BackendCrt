@@ -32,10 +32,27 @@ const campaignActionSchema = new mongoose.Schema(
     /** Rapports morale & financier (section → présidence / trésorerie), par chef de section. */
     rapportsSectionDirection: { type: mongoose.Schema.Types.Mixed, default: undefined },
     createdBy: { type: String, default: null },
+    /**
+     * Créneaux terrain définis par le chef d’action / bureau : date + plage horaire.
+     * Si non vide, chaque présence doit référencer un `slotId` (scan ou manuel).
+     */
+    attendanceSlots: {
+      type: [
+        {
+          slotId: { type: String, required: true },
+          date: { type: String, required: true },
+          startTime: { type: String, required: true },
+          endTime: { type: String, required: true },
+        },
+      ],
+      default: [],
+    },
     attendanceRecords: {
       type: [
         {
           volunteerUserId: { type: String, required: true },
+          /** Renseigné quand la campagne utilise `attendanceSlots`. */
+          slotId: { type: String, default: null },
           markedAt: { type: Date, default: Date.now },
           markedByUserId: { type: String, required: true },
           manual: { type: Boolean, default: false },
@@ -79,10 +96,21 @@ const campaignActionSchema = new mongoose.Schema(
     piiAnonymizedAt: { type: Date, default: null },
     /** Points gamification « campagne terminée » déjà attribués aux participants (évite les doubles). */
     completionGamificationAwardedAt: { type: Date, default: null },
+    /**
+     * Vitrine publique (sans compte) : uniquement si `publicShowcase` est true et statut terminé/archivé.
+     * Texte grand public rédigé par l’équipe — ne pas compter sur la description interne.
+     */
+    publicShowcase: { type: Boolean, default: false },
+    publicNarrative: { type: String, default: '' },
   },
   { timestamps: true },
 );
 
 idGetter(campaignActionSchema);
+
+campaignActionSchema.index({ updatedAt: -1 });
+campaignActionSchema.index({ 'owner.responsibleUserId': 1 });
+campaignActionSchema.index({ participantVolunteerIds: 1 });
+campaignActionSchema.index({ status: 1, publicShowcase: 1 });
 
 module.exports = mongoose.model('CampaignAction', campaignActionSchema);

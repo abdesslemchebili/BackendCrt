@@ -1,5 +1,6 @@
 const path = require('path');
 require('dotenv').config({ path: path.join(__dirname, '..', '.env') });
+const { logger } = require('./logger');
 const { validateEnv } = require('./config/validateEnv');
 const { createApp } = require('./app');
 const { connectDb } = require('./config/db');
@@ -13,11 +14,11 @@ async function main() {
   startScheduler();
   const app = createApp();
   app.listen(port, () => {
-    console.log(`CRT Rades API listening on port ${port}`);
+    logger.info({ port }, 'CRT Rades API listening');
   });
 }
 
 main().catch((err) => {
-  console.error(err);
+  logger.fatal({ err }, 'Server failed to start');
   process.exit(1);
 });

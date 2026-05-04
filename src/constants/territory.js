@@ -10,4 +10,12 @@ const CRT_ZONE = {
   maxLng: 10.48,
 };
 
-module.exports = { CRT_ZONE };
+/** Registre familles CRT : valeurs imposées (alignées sur l’app mobile). */
+const CRT_FAMILY_DIRECTORY_GOVERNORATE = 'ben_arous';
+const CRT_FAMILY_DIRECTORY_DELEGATION = 'rades';
+
+module.exports = {
+  CRT_ZONE,
+  CRT_FAMILY_DIRECTORY_GOVERNORATE,
+  CRT_FAMILY_DIRECTORY_DELEGATION,
+};

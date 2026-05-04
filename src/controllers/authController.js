@@ -3,9 +3,16 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const { HttpError } = require('../utils/httpError');
-const { signToken } = require('../middleware/auth');
+const { signAccessToken, signRefreshToken } = require('../middleware/auth');
 const { asyncHandler } = require('../utils/asyncHandler');
 const { sendPasswordResetEmail } = require('../services/transactionalEmails');
+const { logger } = require('../logger');
+const {
+  loginBodySchema,
+  refreshBodySchema,
+  resetPasswordBodySchema,
+  firstLoginPasswordBodySchema,
+} = require('../validation/authSchemas');
 
 function timingSafeEqualString(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) {
@@ -18,13 +25,12 @@ function timingSafeEqualString(a, b) {
 }
 
 const login = asyncHandler(async (req, res) => {
-  const email = String(req.body?.email ?? '')
-    .trim()
-    .toLowerCase();
-  const password = req.body?.password ?? '';
-  if (!email || !password) {
-    throw new HttpError(400, 'E-mail et mot de passe requis.');
+  const parsed = loginBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    const msg = parsed.error.flatten().fieldErrors.email?.[0] || parsed.error.flatten().fieldErrors.password?.[0];
+    throw new HttpError(400, msg || 'Données de connexion invalides.');
   }
+  const { email, password } = parsed.data;
   const user = await User.findOne({ email }).select('+passwordHash');
   if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
     throw new HttpError(401, 'E-mail ou mot de passe incorrect.');
@@ -32,10 +38,42 @@ const login = asyncHandler(async (req, res) => {
   if (user.archived) {
     throw new HttpError(403, 'Ce compte est archivé. Contactez la direction.');
   }
-  const token = signToken(user._id.toString());
+  const uid = user._id.toString();
+  const token = signAccessToken(uid);
+  const refreshToken = signRefreshToken(uid);
   const json = user.toJSON();
   delete json.passwordHash;
-  res.json({ token, user: json });
+  res.json({ token, refreshToken, user: json });
+});
+
+/** POST { refreshToken } — new access (+ rotated refresh) without password. */
+const refresh = asyncHandler(async (req, res) => {
+  const parsed = refreshBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    throw new HttpError(400, parsed.error.flatten().fieldErrors.refreshToken?.[0] || 'Requête invalide.');
+  }
+  const { refreshToken } = parsed.data;
+  const secret = process.env.JWT_SECRET;
+  if (!secret) {
+    throw new HttpError(500, 'Configuration serveur invalide.');
+  }
+  let payload;
+  try {
+    payload = jwt.verify(refreshToken, secret);
+  } catch {
+    throw new HttpError(401, 'Session expirée. Reconnectez-vous.');
+  }
+  if (payload.typ !== 'refresh') {
+    throw new HttpError(401, 'Jeton de rafraîchissement invalide.');
+  }
+  const user = await User.findById(payload.sub);
+  if (!user || user.archived) {
+    throw new HttpError(403, 'Ce compte est archivé ou introuvable.');
+  }
+  const uid = user._id.toString();
+  const token = signAccessToken(uid);
+  const nextRefresh = signRefreshToken(uid);
+  res.json({ token, refreshToken: nextRefresh, user: user.toJSON() });
 });
 
 const me = asyncHandler(async (req, res) => {
@@ -44,10 +82,11 @@ const me = asyncHandler(async (req, res) => {
 
 /** Première connexion : changement du mot de passe provisoire (JWT requis, mustChangePassword true). */
 const firstLoginPassword = asyncHandler(async (req, res) => {
-  const pwd = String(req.body?.newPassword ?? '');
-  if (pwd.length < 8) {
-    throw new HttpError(400, 'Le mot de passe doit contenir au moins 8 caractères.');
+  const parsed = firstLoginPasswordBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    throw new HttpError(400, parsed.error.flatten().fieldErrors.newPassword?.[0] || 'Mot de passe invalide.');
   }
+  const pwd = parsed.data.newPassword;
   const user = await User.findById(req.user._id).select('+passwordHash');
   if (!user.mustChangePassword) {
     throw new HttpError(400, 'Aucun changement de mot de passe provisoire attendu.');
@@ -113,7 +152,7 @@ const forgotPassword = asyncHandler(async (req, res) => {
       token,
     });
   } catch (e) {
-    console.error('[auth] forgot-password email:', e);
+    logger.error({ err: e }, '[auth] forgot-password email failed');
   }
   return res.json(generic);
 });
@@ -123,17 +162,14 @@ const forgotPassword = asyncHandler(async (req, res) => {
  * POST { email, token, newPassword }
  */
 const resetPassword = asyncHandler(async (req, res) => {
-  const email = String(req.body?.email ?? '')
-    .trim()
-    .toLowerCase();
-  const token = String(req.body?.token ?? '').trim();
-  const newPassword = String(req.body?.newPassword ?? '');
-  if (!email || !token) {
-    throw new HttpError(400, 'E-mail et code de réinitialisation requis.');
+  const parsed = resetPasswordBodySchema.safeParse(req.body ?? {});
+  if (!parsed.success) {
+    const f = parsed.error.flatten().fieldErrors;
+    const msg =
+      f.email?.[0] || f.token?.[0] || f.newPassword?.[0] || 'Données de réinitialisation invalides.';
+    throw new HttpError(400, msg);
   }
-  if (newPassword.length < 8) {
-    throw new HttpError(400, 'Le nouveau mot de passe doit contenir au moins 8 caractères.');
-  }
+  const { email, token, newPassword } = parsed.data;
   const user = await User.findOne({ email }).select('+passwordHash +passwordResetToken +passwordResetExpires');
   if (!user) {
     throw new HttpError(400, 'Code invalide ou expiré. Demandez un nouvel e-mail.');
@@ -173,6 +209,7 @@ const registerPushToken = asyncHandler(async (req, res) => {
 
 module.exports = {
   login,
+  refresh,
   me,
   firstLoginPassword,
   presenceQr,

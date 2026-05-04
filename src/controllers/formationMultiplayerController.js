@@ -31,12 +31,23 @@ function getDisplayName(user) {
   return (user?.fullName && String(user.fullName).trim()) || 'Bénévole';
 }
 
+/** Champs optionnels pour afficher la photo dans l’app (GET /users/:id/avatar). */
+function avatarPayloadFromUser(user) {
+  if (!user) return { avatarUrl: null, avatarStoredName: null };
+  const id = user._id?.toString?.() ?? user.id ?? null;
+  const stored = user.avatarStoredName ?? null;
+  const avatarUrl = stored && id ? `/users/${id}/avatar` : null;
+  return { avatarUrl, avatarStoredName: stored };
+}
+
 function roomToClient(room, { userId, now }) {
   const players = room.players.map((p) => ({
     userId: p.userId,
     displayName: p.displayName,
     ready: !!p.ready,
     score: p.score,
+    avatarUrl: p.avatarUrl ?? null,
+    avatarStoredName: p.avatarStoredName ?? null,
   }));
   const payload = {
     code: room.code,
@@ -88,6 +99,8 @@ function finalizeQuestion(room, now) {
       isCorrect,
       pointsThisRound: pts,
       score: p.score,
+      avatarUrl: p.avatarUrl ?? null,
+      avatarStoredName: p.avatarStoredName ?? null,
     });
   }
   leaderboard.sort((a, b) => b.score - a.score);
@@ -112,6 +125,8 @@ function nextQuestionOrFinish(room, now) {
       userId: p.userId,
       displayName: p.displayName,
       score: p.score,
+      avatarUrl: p.avatarUrl ?? null,
+      avatarStoredName: p.avatarStoredName ?? null,
     }));
     return;
   }
@@ -157,6 +172,7 @@ const createRoom = asyncHandler(async (req, res) => {
         displayName: getDisplayName(req.user),
         ready: false,
         score: 0,
+        ...avatarPayloadFromUser(req.user),
       },
     ],
     status: 'lobby',
@@ -203,6 +219,7 @@ const joinRoom = asyncHandler(async (req, res) => {
     displayName: getDisplayName(req.user),
     ready: false,
     score: 0,
+    ...avatarPayloadFromUser(req.user),
   });
   res.json(roomToClient(room, { userId: req.userId, now: Date.now() }));
 });

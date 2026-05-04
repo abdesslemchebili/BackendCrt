@@ -1,4 +1,5 @@
 const cron = require('node-cron');
+const { logger } = require('../logger');
 const CampaignAction = require('../models/CampaignAction');
 const Family = require('../models/Family');
 const { sendMail } = require('../services/emailService');
@@ -47,7 +48,7 @@ async function buildMonthlyReportHtml() {
 function startScheduler() {
   const enabled = process.env.ENABLE_SCHEDULER !== 'false';
   if (!enabled) {
-    console.log('[scheduler] Désactivé (ENABLE_SCHEDULER=false).');
+    logger.info('[scheduler] Désactivé (ENABLE_SCHEDULER=false).');
     return;
   }
 
@@ -60,7 +61,7 @@ function startScheduler() {
         html,
       });
     } catch (e) {
-      console.error('[scheduler] Rapport mensuel:', e);
+      logger.error({ err: e }, '[scheduler] Rapport mensuel');
     }
   });
 
@@ -69,10 +70,10 @@ function startScheduler() {
     try {
       const r = await runCampaignRetention();
       if (r.archivedAndAnonymized > 0) {
-        console.log('[scheduler] Rétention campagnes:', r);
+        logger.info({ retention: r }, '[scheduler] Rétention campagnes');
       }
     } catch (e) {
-      console.error('[scheduler] Rétention:', e);
+      logger.error({ err: e }, '[scheduler] Rétention');
     }
   });
 
@@ -84,15 +85,18 @@ function startScheduler() {
       try {
         const r = await runDailyReminders();
         if (r.sent > 0 || r.errors.length) {
-          console.log('[scheduler] Rappels quotidiens:', { sent: r.sent, errors: r.errors.length, scanned: r.usersScanned });
+          logger.info(
+            { sent: r.sent, errors: r.errors.length, scanned: r.usersScanned },
+            '[scheduler] Rappels quotidiens',
+          );
         }
       } catch (e) {
-        console.error('[scheduler] Rappels:', e);
+        logger.error({ err: e }, '[scheduler] Rappels');
       }
     });
   }
 
-  console.log(
+  logger.info(
     `[scheduler] Cron actifs (rapport mensuel, rétention hebdo${remindersDisabled ? '' : ', rappels quotidiens'}).`,
   );
 }

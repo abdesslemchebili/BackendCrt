@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const CampaignAction = require('../models/CampaignAction');
 const { addGamificationPoints, addGamificationPointsToMany, POINTS } = require('../services/gamificationService');
 const User = require('../models/User');
@@ -21,7 +22,7 @@ function syncVolunteerMetrics(doc) {
   doc.metrics.volunteerParticipantsCount = n;
 }
 
-/** Même périmètre que `getById` : accès lecture / RSVP pour cette campagne. */
+/** Même périmètre que `getById` : accès lecture / RSVP pour cette campagne (y compris campagnes « publiques » actives). */
 function assertCampaignAccess(doc, req) {
   const seeAll = req.user.isAdmin || getRolePermissions(req.user.role).canViewFullActivityTrace;
   const sectionId = getSectionIdForRole(req.user.role);
@@ -30,7 +31,8 @@ function assertCampaignAccess(doc, req) {
     seeAll ||
     doc.owner?.responsibleUserId === req.userId ||
     (doc.participantVolunteerIds ?? []).includes(req.userId) ||
-    sectionMatch;
+    sectionMatch ||
+    isCampaignVisibleToAllMembers(doc);
   if (!allowed) {
     throw new HttpError(403, 'Accès refusé à cette campagne.');
   }
@@ -65,6 +67,97 @@ const CAMPAIGN_STATUSES_VISIBLE_TO_ALL_MEMBERS = ['active', 'completed', 'cancel
 function isCampaignVisibleToAllMembers(doc) {
   return doc?.status && CAMPAIGN_STATUSES_VISIBLE_TO_ALL_MEMBERS.includes(doc.status);
 }
+
+const PUBLIC_SHOWCASE_STATUSES = ['completed', 'archived'];
+const MAX_PUBLIC_NARRATIVE_LEN = 8000;
+
+/** Données agrégées / logistique générale uniquement — pas de rapport, présences, ni IDs. */
+function toPublicShowcaseDto(doc) {
+  const logistics = doc.logistics && typeof doc.logistics === 'object' ? doc.logistics : {};
+  const scope = doc.scope && typeof doc.scope === 'object' ? doc.scope : {};
+  const narrative = String(doc.publicNarrative || '').trim();
+  return {
+    id: doc._id.toString(),
+    type: doc.type,
+    title: doc.title,
+    narrative: narrative || null,
+    status: doc.status,
+    logistics: {
+      startDate: logistics.startDate ?? null,
+      endDate: logistics.endDate ?? null,
+      governorate: logistics.governorate ?? null,
+      location: logistics.location ?? null,
+    },
+    scope: {
+      beneficiaryMode: scope.beneficiaryMode ?? null,
+      targetFamiliesCount: scope.targetFamiliesCount ?? null,
+      targetVolunteersCount: scope.targetVolunteersCount ?? null,
+    },
+    metrics: {
+      deliveredFamiliesCount: doc.metrics?.deliveredFamiliesCount ?? 0,
+      deliveredPacksCount: doc.metrics?.deliveredPacksCount ?? 0,
+      volunteerParticipantsCount: doc.metrics?.volunteerParticipantsCount ?? 0,
+    },
+    impactTargets: {
+      familiesGoal: doc.impactTargets?.familiesGoal ?? 0,
+      packsGoal: doc.impactTargets?.packsGoal ?? 0,
+    },
+    operatingZone: doc.operatingZone ?? 'radès_ben_arous',
+    updatedAt: doc.updatedAt ?? null,
+  };
+}
+
+const listPublicShowcase = asyncHandler(async (req, res) => {
+  const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 40));
+  const docs = await CampaignAction.find({
+    publicShowcase: true,
+    status: { $in: PUBLIC_SHOWCASE_STATUSES },
+  })
+    .sort({ updatedAt: -1 })
+    .limit(limit)
+    .lean();
+  res.json({ campaigns: docs.map(toPublicShowcaseDto) });
+});
+
+const getPublicShowcaseById = asyncHandler(async (req, res) => {
+  if (!mongoose.isValidObjectId(req.params.id)) {
+    throw new HttpError(400, 'Identifiant invalide.');
+  }
+  const doc = await CampaignAction.findOne({
+    _id: req.params.id,
+    publicShowcase: true,
+    status: { $in: PUBLIC_SHOWCASE_STATUSES },
+  }).lean();
+  if (!doc) throw new HttpError(404, 'Campagne introuvable ou non publique.');
+  res.json({ campaign: toPublicShowcaseDto(doc) });
+});
+
+const patchPublicShowcase = asyncHandler(async (req, res) => {
+  const doc = await CampaignAction.findById(req.params.id);
+  if (!doc) throw new HttpError(404, 'Campagne introuvable.');
+  assertCampaignAccess(doc, req);
+  const body = req.body ?? {};
+  if (body.publicShowcase !== undefined) {
+    const on = Boolean(body.publicShowcase);
+    if (on && !PUBLIC_SHOWCASE_STATUSES.includes(doc.status)) {
+      throw new HttpError(
+        400,
+        'Seules les campagnes terminées ou archivées peuvent être publiées sur la vitrine.',
+      );
+    }
+    doc.publicShowcase = on;
+  }
+  if (body.publicNarrative !== undefined) {
+    const t = String(body.publicNarrative ?? '').trim();
+    if (t.length > MAX_PUBLIC_NARRATIVE_LEN) {
+      throw new HttpError(400, `Texte public trop long (${MAX_PUBLIC_NARRATIVE_LEN} caractères max).`);
+    }
+    doc.publicNarrative = t;
+  }
+  await doc.save();
+  const fresh = await CampaignAction.findById(doc._id).lean();
+  res.json({ ...fresh, id: fresh._id.toString(), _id: undefined });
+});
 
 function buildCampaignListQuery(userId, userRole, isAdmin) {
   const seeAll = isAdmin || getRolePermissions(userRole).canViewFullActivityTrace;
@@ -496,7 +589,8 @@ const getRsvpSummary = asyncHandler(async (req, res) => {
     seeAll ||
     doc.owner?.responsibleUserId === req.userId ||
     (doc.participantVolunteerIds ?? []).includes(req.userId) ||
-    sectionMatch;
+    sectionMatch ||
+    isCampaignVisibleToAllMembers(doc);
   if (!campaignAccess) {
     throw new HttpError(403, 'Accès refusé à cette campagne.');
   }
@@ -573,6 +667,9 @@ const manualNotifyParticipants = asyncHandler(async (req, res) => {
 module.exports = {
   list,
   getById,
+  listPublicShowcase,
+  getPublicShowcaseById,
+  patchPublicShowcase,
   create,
   updateStatus,
   putChecklist,
